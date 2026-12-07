@@ -1,6 +1,6 @@
 mcp>=2.3,<3
 SQLAlchemy>=2.0,<3
-PyMySQL>=1.1
+PyMySQL>=1.2.4    # encrypts MySQL connections automatically when the server supports it
 pyodbc>=5.1
 oracledb>=2.0
 python-dotenv>=1.0

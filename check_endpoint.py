@@ -8,6 +8,7 @@ Runs four checks and exits 0 only if all pass:
   2. POST /mcp without a token     -> 401
   3. POST /mcp with a wrong token  -> 401
   4. MCP initialize + tools/list with the right token -> the 5 tools
+     (6 with list_databases in multi-database mode)
 
 The token is read from the MCP_AUTH_TOKEN environment variable or the .env file next
 to this script, never from the command line (which other processes can see), and it
@@ -117,12 +118,13 @@ def run_checks(base_url: str, token: str, wait_seconds: float = 60) -> list[tupl
     # 4. a real MCP session with the right token
     try:
         tools = anyio.run(_list_tools, mcp_url, token)
-        ok = tools == EXPECTED_TOOLS
-        results.append(("MCP initialize + tools/list with the token lists the 5 tools", ok,
+        # multi-database mode adds list_databases
+        ok = tools in (EXPECTED_TOOLS, EXPECTED_TOOLS | {"list_databases"})
+        results.append(("MCP initialize + tools/list with the token lists the tools", ok,
                         ", ".join(sorted(tools))))
     except BaseException as exc:  # noqa: BLE001  (ExceptionGroup from anyio included)
         message = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-        results.append(("MCP initialize + tools/list with the token lists the 5 tools",
+        results.append(("MCP initialize + tools/list with the token lists the tools",
                         False, f"{type(exc).__name__}: {message[:200]}"))
     return results
 

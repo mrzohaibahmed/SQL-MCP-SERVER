@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Run the MCP server for the Oracle ERP permanently on an office Windows PC.
+    Run the MCP server permanently on an office Windows PC (the Oracle ERP and, in
+    multi-database mode, the other databases in .env).
 
 .DESCRIPTION
-    install    (as Administrator) Check .env, create MCP_AUTH_TOKEN if missing, test the
-               Oracle connection, then register a Windows scheduled task that starts
+    install    (as Administrator) Check .env, create MCP_AUTH_TOKEN if missing, test every
+               database connection, then register a Windows scheduled task that starts
                "server.py --http" on 127.0.0.1:<Port> at every boot (also when nobody is
                logged on) and restarts it 10 seconds after it stops. Starts it and checks /health.
     uninstall  (as Administrator) Stop the server and remove the scheduled task.
@@ -200,11 +201,17 @@ function Invoke-Install {
         throw "No .env file in $Root. Copy .env.example to .env and set DATABASE_URL first."
     }
     $dotenv = Read-DotEnv
-    $url = $dotenv['DATABASE_URL']
-    if (-not $url) { throw 'DATABASE_URL is not set in .env.' }
-    if ($url -notmatch '^oracle') {
-        Write-Bad "DATABASE_URL is not an Oracle URL (it starts with '$($url.Split(':')[0])')."
-    } else { Write-Ok 'DATABASE_URL is set (Oracle)' }
+    $dbKeys = @($dotenv.Keys | Where-Object { $_ -match '^DB_[A-Za-z0-9_]+_URL$' -and $dotenv[$_] } | Sort-Object)
+    if ($dbKeys.Count -gt 0) {
+        foreach ($k in $dbKeys) {
+            $kind = $dotenv[$k].Split(':')[0]
+            Write-Ok "$k is set ($kind)"
+        }
+    } elseif ($dotenv['DATABASE_URL']) {
+        Write-Ok "DATABASE_URL is set ($($dotenv['DATABASE_URL'].Split(':')[0]))"
+    } else {
+        throw 'No database in .env: set DB_<NAME>_URL lines (or DATABASE_URL for one database).'
+    }
     $token = $dotenv['MCP_AUTH_TOKEN']
     if (-not $token -or $token.Length -lt 32) {
         $token = (& $py (Join-Path $Root 'generate_token.py') | Out-String).Trim()
@@ -213,14 +220,13 @@ function Invoke-Install {
         Write-Ok 'Created a new MCP_AUTH_TOKEN in .env'
     } else { Write-Ok 'MCP_AUTH_TOKEN is set' }
 
-    Write-Step 'Testing the Oracle connection (smoke_test.py)'
-    $smoke = & $py (Join-Path $Root 'smoke_test.py') 'SELECT 1 AS ok FROM DUAL' 2>&1 |
-        ForEach-Object { "$_" }
+    Write-Step 'Testing the database connections (smoke_test.py)'
+    $smoke = & $py (Join-Path $Root 'smoke_test.py') 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) {
-        $smoke | Select-Object -Last 15 | ForEach-Object { Write-Host "    $_" }
-        throw 'The Oracle connection test failed (details above). Fix .env and run install again.'
+        $smoke | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" }
+        throw 'A database connection test failed (details above). Fix .env and run install again.'
     }
-    Write-Ok 'Connected to Oracle and ran a query'
+    Write-Ok 'Connected to every database'
 
     Write-Step "Registering the scheduled task '$TaskName'"
     $existing = Get-Task

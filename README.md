@@ -17,6 +17,7 @@ python-oracledb.
 | `describe_table(table, schema?)` | Columns (type, nullable), primary key, foreign keys and 3 sample rows. |
 | `run_query(sql)` | Runs one read-only query and returns `{columns, rows, row_count, truncated, execution_ms}`. |
 | `get_business_notes` | Returns `business_notes.md`, your own definitions (e.g. what "revenue" means). |
+| `list_databases` | Only in multi-database mode (see "Several databases on one server"): the databases this server can query. The other tools then take a `database` argument. |
 
 ## Project files
 
@@ -32,7 +33,7 @@ python-oracledb.
 | `check_endpoint.py` | Checks a running HTTP server from outside (health, 401s, tools list) |
 | `tunnel.ps1` | Windows: temporary public HTTPS URL via a Cloudflare quick tunnel (section 9) |
 | `passenger_wsgi.py` | Entry point for cPanel "Setup Python App" hosting (section 8, option D) |
-| `ORACLE_ERP_SETUP.md` | Step-by-step guide: Oracle ERP inside the office, published with a Cloudflare Tunnel |
+| `ORACLE_ERP_SETUP.md` | Step-by-step guide: one server in the office for the Oracle ERP and the Namecheap databases, published with a Cloudflare Tunnel |
 | `erp_service.ps1` | Windows: runs the server in the background at every boot and restarts it if it stops |
 | `oracle_readonly_user.sql` | For the DBA: read-only Oracle user, resource limits and grants |
 | `tests/test_server.py` | pytest suite |
@@ -96,6 +97,38 @@ sqlite:///sample_sales.db
 
 If the password contains `@ : / ? # %` or spaces, URL-encode it:
 `python -c "from urllib.parse import quote; print(quote('p@ss:word', safe=''))"` prints `p%40ss%3Aword`.
+
+### Several databases on one server (multi-database mode)
+
+One server, and one connector in Claude, can serve any number of databases. Instead of
+`DATABASE_URL`, give each database a short name and a `DB_<NAME>_URL` line:
+
+```
+DB_ERP_URL=oracle+oracledb://CLAUDE_RO:...@erp-server:1521/?service_name=ERPPDB
+DB_ERP_DESCRIPTION=Oracle ERP: finance, purchasing, inventory
+DB_ERP_ORACLE_SCHEMA=ERP_OWNER
+DB_SALES_URL=mysql+pymysql://claude_ro:...@yourdomain.com:3306/shop
+DB_SALES_DESCRIPTION=Website shop: customers, orders, products
+DB_WEB_URL=mariadb+pymysql://claude_ro:...@yourdomain.com:3306/web
+```
+
+- The server then has a sixth tool, `list_databases`, and every other tool takes a
+  `database` argument (`erp`, `sales`, `web`: the names, lower-cased).
+- `DB_<NAME>_DESCRIPTION` tells Claude what each database holds, so it picks the right one.
+- Per database you can also set `DB_<NAME>_ALLOWED_TABLES`, `DB_<NAME>_ORACLE_SCHEMA` and
+  `DB_<NAME>_BUSINESS_NOTES_PATH`. Business notes default to `business_notes_<name>.md`
+  (e.g. `business_notes_erp.md`) when that file exists, else to `BUSINESS_NOTES_PATH`.
+- `MAX_ROWS`, `QUERY_TIMEOUT_SECONDS`, `MCP_AUTH_TOKEN`, `SERVER_NAME` and the query log
+  are shared. Each `queries.log` line names its database.
+- Every database keeps its own read-only checks, timeout, SQL dialect and tips.
+- A single query can't join tables from two databases. Claude queries each one and
+  combines the results.
+- `DATABASE_URL` and `DB_<NAME>_URL` can't be used together. To add a database, add its
+  lines and restart the server.
+- Anyone with the token can query every database on the server. Use a separate server
+  (and token) for databases that only some people may see.
+
+`python smoke_test.py` checks the connection to every database.
 
 ### Try it locally (no database server needed)
 

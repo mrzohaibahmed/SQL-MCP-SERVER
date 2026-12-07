@@ -16,6 +16,8 @@ layers:
 5. You should still connect with a database user that only has SELECT rights (see README).
 
 Configuration comes from environment variables or a .env file next to this script.
+One database: DATABASE_URL. Several databases behind one server: DB_<NAME>_URL per
+database (multi-database mode; every tool then takes a `database` argument).
 Run `python server.py` (stdio) or `python server.py --http`. On cPanel / Phusion Passenger
 hosting, passenger_wsgi.py serves the same HTTP app through create_wsgi_app().
 """
@@ -196,6 +198,69 @@ class Settings:
             oracle_thick_mode=env.get("ORACLE_THICK_MODE", "").strip().lower() in _TRUE_WORDS,
             oracle_client_lib_dir=env.get("ORACLE_CLIENT_LIB_DIR", "").strip() or None,
         )
+
+
+_DB_URL_KEY_RE = re.compile(r"DB_([A-Za-z0-9_]+)_URL")
+# Per-database options: DB_<NAME>_<OPTION> overrides <OPTION> for that database only.
+_PER_DATABASE_OPTIONS = ("ALLOWED_TABLES", "ORACLE_SCHEMA", "BUSINESS_NOTES_PATH")
+
+
+@dataclass(frozen=True)
+class DatabaseEntry:
+    """One database in multi-database mode."""
+
+    name: str  # lower-case, as Claude passes it in `database`
+    settings: Settings
+    description: str = ""
+
+
+def databases_from_env(env: dict[str, str] | None = None) -> list[DatabaseEntry]:
+    """Read multi-database mode settings: one DB_<NAME>_URL per database.
+
+    Returns an empty list when no DB_<NAME>_URL is set (single-database mode). Each
+    database may also set DB_<NAME>_ALLOWED_TABLES, DB_<NAME>_ORACLE_SCHEMA,
+    DB_<NAME>_BUSINESS_NOTES_PATH and DB_<NAME>_DESCRIPTION. Its business notes default
+    to business_notes_<name>.md when that file exists, else to BUSINESS_NOTES_PATH.
+    Every other setting (MAX_ROWS, timeout, token, ...) is shared.
+    """
+    env = dict(os.environ if env is None else env)
+    keys = sorted(
+        (m.group(1), key) for key in env
+        if (m := _DB_URL_KEY_RE.fullmatch(key)) and env[key].strip()
+    )
+    if not keys:
+        return []
+    if env.get("DATABASE_URL", "").strip():
+        raise ConfigError(
+            "Both DATABASE_URL and DB_<NAME>_URL are set. Use DATABASE_URL for one "
+            "database, or only DB_<NAME>_URL lines for several."
+        )
+    entries: list[DatabaseEntry] = []
+    seen: set[str] = set()
+    for raw_name, key in keys:
+        name = raw_name.lower()
+        if name in seen:
+            raise ConfigError(f"The database name '{name}' is used twice ({key}).")
+        seen.add(name)
+        per_db = dict(env)
+        per_db["DATABASE_URL"] = env[key]
+        for option in _PER_DATABASE_OPTIONS:
+            value = env.get(f"DB_{raw_name}_{option}", "").strip()
+            if not value and option == "BUSINESS_NOTES_PATH":
+                own = BASE_DIR / f"business_notes_{name}.md"
+                value = str(own) if own.exists() else env.get(option, "")
+            # ALLOWED_TABLES and ORACLE_SCHEMA never fall back to a shared value
+            per_db[option] = value
+        try:
+            settings = Settings.from_env(per_db)
+        except ConfigError as exc:
+            raise ConfigError(f"Database '{name}' ({key}): {exc}") from None
+        entries.append(DatabaseEntry(
+            name=name,
+            settings=settings,
+            description=env.get(f"DB_{raw_name}_DESCRIPTION", "").strip(),
+        ))
+    return entries
 
 
 # --------------------------------------------------------------------------------------
@@ -1132,15 +1197,21 @@ class Database:
 class QueryLog:
     """Appends one JSON line per query to queries.log (never to stdout)."""
 
-    def __init__(self, path: Path) -> None:
+    _lock = threading.Lock()  # shared: several databases may log to the same file
+
+    def __init__(self, path: Path, database: str | None = None) -> None:
         self.path = path
-        self._lock = threading.Lock()
+        self.database = database  # set in multi-database mode
 
     def write(
         self, sql: str, row_count: int, duration_ms: float, error: str | None = None
     ) -> None:
-        entry = {
+        entry: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        }
+        if self.database:
+            entry["database"] = self.database
+        entry |= {
             "status": "error" if error else "ok",
             "row_count": row_count,
             "duration_ms": round(duration_ms, 1),
@@ -1162,11 +1233,12 @@ class QueryLog:
 class SqlService:
     """Implements the five tools on top of Database. Raises ToolError on failure."""
 
-    def __init__(self, settings: Settings, db: Database | None = None) -> None:
+    def __init__(self, settings: Settings, db: Database | None = None,
+                 name: str | None = None) -> None:
         self.settings = settings
         self.db = db or Database(settings)
         self.policy = TablePolicy(settings.allowed_tables)
-        self.query_log = QueryLog(settings.query_log_path)
+        self.query_log = QueryLog(settings.query_log_path, database=name)
 
     # -- get_database_info --------------------------------------------------------------
 
@@ -1601,6 +1673,209 @@ def create_server(settings: Settings, service: SqlService | None = None) -> MCPS
 
 
 # --------------------------------------------------------------------------------------
+# Multi-database mode
+# --------------------------------------------------------------------------------------
+
+
+class MultiService:
+    """Several SqlServices, picked by name (the `database` argument of every tool)."""
+
+    def __init__(self, entries: Sequence[DatabaseEntry],
+                 services: dict[str, SqlService] | None = None) -> None:
+        if not entries:
+            raise ConfigError("Multi-database mode needs at least one DB_<NAME>_URL.")
+        self.entries = {e.name: e for e in entries}
+        self.services = services or {
+            e.name: SqlService(e.settings, name=e.name) for e in entries
+        }
+
+    @property
+    def names(self) -> list[str]:
+        return list(self.entries)
+
+    def get(self, database: str | None) -> SqlService:
+        name = (database or "").strip().lower()
+        if name in self.services:
+            return self.services[name]
+        if not name and len(self.services) == 1:
+            return next(iter(self.services.values()))
+        hint = difflib.get_close_matches(name, self.names, n=1)
+        did_you_mean = f" Did you mean '{hint[0]}'?" if hint else ""
+        raise ToolError(
+            f"Unknown database '{database}'.{did_you_mean} Available databases: "
+            f"{', '.join(self.names)} (see list_databases)."
+        )
+
+    def list_databases(self) -> dict[str, Any]:
+        items = []
+        for entry in self.entries.values():
+            item: dict[str, Any] = {
+                "name": entry.name,
+                "dialect": entry.settings.url.get_backend_name(),
+            }
+            if entry.description:
+                item["description"] = entry.description
+            policy = self.services[entry.name].policy
+            if policy.enabled:
+                item["allowed_tables"] = policy.display
+            items.append(item)
+        return {
+            "databases": items,
+            "note": "Pass the name as `database` to the other tools. Each database has "
+                    "its own SQL dialect, tables and business notes. A query runs on one "
+                    "database only: to compare databases, query each and combine the "
+                    "results yourself.",
+        }
+
+
+_DATABASE_ARG = Field(
+    description="Name of the database to use, from list_databases (e.g. 'erp')."
+)
+
+
+def create_multi_server(settings: Settings, multi: MultiService) -> MCPServer:
+    """Build the MCP server for several databases: list_databases plus the five tools,
+    each with a `database` argument."""
+    lines = []
+    for entry in multi.entries.values():
+        about = f": {entry.description}" if entry.description else ""
+        lines.append(f"- {entry.name} ({entry.settings.url.get_backend_name()}){about}")
+    instructions = (
+        f"Read-only SQL access to several databases ('{settings.server_name}'):\n"
+        + "\n".join(lines) + "\n"
+        "Every tool takes `database`, one of the names above. Workflow per database: "
+        "1) get_database_info and write SQL in the dialect it reports (they differ "
+        "between databases); 2) get_business_notes for that database's metric "
+        "definitions; 3) list_tables and describe_table; 4) run_query with a single "
+        "SELECT. A query cannot join tables from two databases: query each one and "
+        f"combine the results. Results are capped at {settings.max_rows} rows, so "
+        "aggregate in SQL. When answering, say which database, definitions and date "
+        "range you used."
+    )
+    mcp = MCPServer(settings.server_name, instructions=instructions)
+
+    @mcp.tool(annotations=_READ_ONLY)
+    def list_databases() -> dict[str, Any]:
+        """List the databases this server can query: name, SQL dialect, description.
+
+        Use the name as the `database` argument of every other tool. Pick the database
+        whose description matches the question; if unsure, look at each one's tables.
+        """
+        return multi.list_databases()
+
+    @mcp.tool(annotations=_READ_ONLY)
+    def get_database_info(
+        database: Annotated[str, _DATABASE_ARG],
+    ) -> dict[str, Any]:
+        """CALL THIS FIRST for each database you use, before writing SQL for it.
+
+        Returns the SQL dialect (mysql, mariadb, mssql, oracle or sqlite), server
+        version, database name, default schema, today's date on that server, row limit,
+        timeout and dialect-specific SQL tips. Write every query in that database's
+        dialect: SQL Server uses SELECT TOP (10) and GETDATE(), MySQL/MariaDB use
+        LIMIT 10 and CURDATE(), Oracle uses FETCH FIRST 10 ROWS ONLY, SYSDATE and
+        FROM DUAL.
+        """
+        return multi.get(database).get_database_info()
+
+    @mcp.tool(annotations=_READ_ONLY)
+    def list_tables(
+        database: Annotated[str, _DATABASE_ARG],
+        schema: Annotated[
+            str | None,
+            Field(description="Optional schema to list (e.g. 'dbo' on SQL Server, "
+                              "another database name on MySQL, or the owning user on "
+                              "Oracle). Omit for the default."),
+        ] = None,
+    ) -> dict[str, Any]:
+        """List the tables and views of one database, with approximate row counts.
+
+        Row counts are estimates (null when unknown). Then use describe_table on the
+        tables that look relevant.
+        """
+        return multi.get(database).list_tables(schema)
+
+    @mcp.tool(annotations=_READ_ONLY)
+    def describe_table(
+        database: Annotated[str, _DATABASE_ARG],
+        table: Annotated[str, Field(description="Table or view name, as shown by "
+                                                "list_tables.")],
+        schema: Annotated[
+            str | None, Field(description="Optional schema; omit for the default.")
+        ] = None,
+    ) -> dict[str, Any]:
+        """Describe one table: columns (type, nullable), primary key, foreign keys and 3
+        sample rows.
+
+        Use it before writing a query so you use real column names and understand the
+        values. Foreign keys show how to JOIN tables within the same database.
+        """
+        return multi.get(database).describe_table(table, schema)
+
+    @mcp.tool(annotations=_READ_ONLY)
+    def run_query(
+        database: Annotated[str, _DATABASE_ARG],
+        sql: Annotated[
+            str,
+            Field(description="One read-only SELECT statement (WITH ... SELECT is "
+                              "fine), in the dialect of this database."),
+        ],
+    ) -> dict[str, Any]:
+        """Run one read-only SQL query on one database and return its rows.
+
+        Returns {columns, rows, row_count, truncated, execution_ms}. Only a single
+        SELECT (optionally starting with WITH) is accepted; INSERT/UPDATE/DELETE, DDL,
+        SET, EXEC, SELECT ... INTO and multiple statements are rejected. Results are
+        capped at max_rows: if truncated is true, aggregate or filter. Prefer GROUP BY /
+        SUM / COUNT in SQL. Follow that database's business notes. If the query fails,
+        the error contains the database's own text: fix the SQL and try again.
+        """
+        return multi.get(database).run_query(sql)
+
+    @mcp.tool(annotations=_READ_ONLY)
+    def get_business_notes(
+        database: Annotated[str, _DATABASE_ARG],
+    ) -> str:
+        """Return the user's business definitions for one database.
+
+        Call this before answering business questions such as revenue, top customers or
+        order counts. The notes say how metrics are defined, which date column to use
+        and how to present results. Follow them over your own assumptions.
+        """
+        return multi.get(database).get_business_notes()
+
+    return mcp
+
+
+@dataclass(frozen=True)
+class ServerSetup:
+    """What main() and create_wsgi_app() need: the server plus the shared settings."""
+
+    server: MCPServer
+    settings: Settings  # shared settings (token, host, port, limits)
+    summary: str  # for the startup log line; never contains passwords
+
+
+def create_server_from_env(env: dict[str, str] | None = None) -> ServerSetup:
+    """Single-database mode (DATABASE_URL) or multi-database mode (DB_<NAME>_URL)."""
+    entries = databases_from_env(env)
+    if entries:
+        settings = entries[0].settings
+        summary = "; ".join(_describe_database(e.name, e.settings) for e in entries)
+        return ServerSetup(create_multi_server(settings, MultiService(entries)), settings,
+                           f"{len(entries)} databases: {summary}")
+    settings = Settings.from_env(env)
+    return ServerSetup(create_server(settings), settings, _describe_database(None, settings))
+
+
+def _describe_database(name: str | None, settings: Settings) -> str:
+    """One database for the startup log: masked URL and allowed tables."""
+    label = f"{name}=" if name else ""
+    tables = ",".join(settings.allowed_tables) or "all"
+    return f"{label}{settings.safe_url} (allowed_tables={tables})"
+
+
+# --------------------------------------------------------------------------------------
 # HTTP mode: bearer-token authentication and /health
 # --------------------------------------------------------------------------------------
 
@@ -1891,19 +2166,18 @@ def create_wsgi_app(env_file: Path | None = None) -> Callable[..., Any]:
     except ImportError:
         return _config_error_app("a2wsgi is not installed. Run: pip install -r requirements.txt")
     try:
-        settings = Settings.from_env()
+        setup = create_server_from_env()
+        settings = setup.settings
         check_auth_token(settings.auth_token)
-        server = create_server(settings)
-        app = build_http_app(server, settings, stateless=True)
+        app = build_http_app(setup.server, settings, stateless=True)
     except ConfigError as exc:
         return _config_error_app(str(exc))
     app.app = LifespanOnFirstRequest(app.app)  # inside the auth check
     logger.info(
-        "WSGI mode: '%s' for %s (max_rows=%d, timeout=%ds, allowed_tables=%s); MCP "
-        "endpoint %s, health check GET %s",
-        settings.server_name, settings.safe_url, settings.max_rows,
-        settings.query_timeout_seconds, ",".join(settings.allowed_tables) or "all",
-        MCP_PATH, HEALTH_PATH,
+        "WSGI mode: '%s' for %s (max_rows=%d, timeout=%ds); MCP endpoint %s, health "
+        "check GET %s",
+        settings.server_name, setup.summary, settings.max_rows,
+        settings.query_timeout_seconds, MCP_PATH, HEALTH_PATH,
     )
     return ASGIMiddleware(app)
 
@@ -1936,21 +2210,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     load_dotenv(BASE_DIR / ".env")  # real environment variables take precedence
     configure_logging()
     try:
-        settings = Settings.from_env()
+        setup = create_server_from_env()
+        settings, server = setup.settings, setup.server
         if args.http:
             check_auth_token(settings.auth_token)  # refuse to start without a token
-        server = create_server(settings)
     except ConfigError as exc:
         logger.error("Configuration error: %s", exc)
         return 2
 
     logger.info(
-        "Starting '%s' for %s (max_rows=%d, timeout=%ds, allowed_tables=%s)",
+        "Starting '%s' for %s (max_rows=%d, timeout=%ds)",
         settings.server_name,
-        settings.safe_url,
+        setup.summary,
         settings.max_rows,
         settings.query_timeout_seconds,
-        ",".join(settings.allowed_tables) or "all",
     )
     if args.http:
         run_http(server, settings)
