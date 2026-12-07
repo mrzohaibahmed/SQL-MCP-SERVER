@@ -6,6 +6,21 @@ setlocal
 cd /d "%~dp0"
 set OUT=release\mcp-server
 
+rem 1. Run all tests first. If any fails, stop: no release folder is made.
+if not exist .venv\Scripts\python.exe (
+    echo .venv not found. Run the install step in README first.
+    goto :fail
+)
+echo Running tests...
+set PYTHONDONTWRITEBYTECODE=1
+.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+if errorlevel 1 (
+    echo.
+    echo TESTS FAILED. Fix them before uploading.
+    goto :fail
+)
+
+rem 2. Make the release folder
 if exist release rmdir /s /q release
 mkdir "%OUT%" || goto :fail
 
