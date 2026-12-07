@@ -352,6 +352,18 @@ BLOCKED_KEYWORDS = frozenset(
     }
 )
 
+# Read-only, but able to slow down or block the live database (and the website using
+# it) for everyone else. A normal reporting query never needs them.
+DISRUPTIVE_WORDS: dict[str, str] = {
+    "SLEEP": "it only keeps the database busy. Remove it.",
+    "BENCHMARK": "it only keeps the database busy. Remove it.",
+    "GET_LOCK": "named locks can block the live application. Remove it.",
+    "RELEASE_LOCK": "named locks are not used by this read-only server. Remove it.",
+    "RELEASE_ALL_LOCKS": "named locks are not used by this read-only server. Remove it.",
+    "SHARE": "FOR SHARE / LOCK IN SHARE MODE make writers wait. A plain SELECT reads "
+             "the same data without locking: remove the locking clause.",
+}
+
 # Words that usually mean the query was written for another dialect, with a fix.
 _WRONG_DIALECT_HINTS: dict[str, dict[str, str]] = {
     "mssql": {
@@ -596,6 +608,10 @@ def check_read_only(tokens: Sequence[Token]) -> int | None:
             "queries. (Keywords inside quoted strings and column names such as "
             "updated_at are fine.)"
         )
+    for tok in tokens:
+        reason = DISRUPTIVE_WORDS.get(tok.upper)
+        if reason:
+            raise UnsafeQueryError(f"{tok.upper} is not allowed: {reason}")
     return trailing
 
 
@@ -1915,9 +1931,11 @@ class BearerAuthMiddleware:
       IP and time, never the token.
     """
 
-    def __init__(self, app: Any, token: str) -> None:
+    def __init__(self, app: Any, token: str, *, require_https: bool = False) -> None:
         self.app = app
         self._expected = _digest(check_auth_token(token).encode("utf-8"))
+        # cPanel mode: refuse plain-HTTP requests (GET /health excepted).
+        self.require_https = require_https
 
     def token_ok(self, provided: str | None) -> bool:
         """Constant-time check of a presented token."""
@@ -1996,6 +2014,21 @@ class BearerAuthMiddleware:
         if (scope["type"] == "http" and scope.get("path") == HEALTH_PATH
                 and scope.get("method") == "GET"):
             await self._send_json(send, 200, {"status": "ok"})
+            return
+        if self.require_https and scope.get("scheme") not in ("https", "wss"):
+            # Refuse rather than redirect: a redirect would let a client configured with
+            # http:// keep working, sending the token unencrypted on every request.
+            self._log_rejection(scope, "plain HTTP (the URL must start with https://)")
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            await self._send_json(
+                send, 403,
+                {"error": "https_required",
+                 "message": "Use https:// for this server. Plain http:// is refused so "
+                            "the token is never sent unencrypted. If this request carried "
+                            "your token, treat it as exposed and make a new one."},
+            )
             return
         reason = self._check(scope)
         if reason is None:
@@ -2172,13 +2205,25 @@ def create_wsgi_app(env_file: Path | None = None) -> Callable[..., Any]:
     except ConfigError as exc:
         return _config_error_app(str(exc))
     app.app = LifespanOnFirstRequest(app.app)  # inside the auth check
+    app.require_https = os.environ.get("REQUIRE_HTTPS", "1").strip().lower() not in (
+        "0", "false", "no", "off")
     logger.info(
         "WSGI mode: '%s' for %s (max_rows=%d, timeout=%ds); MCP endpoint %s, health "
-        "check GET %s",
+        "check GET %s%s",
         settings.server_name, setup.summary, settings.max_rows,
         settings.query_timeout_seconds, MCP_PATH, HEALTH_PATH,
+        "; plain http:// is refused" if app.require_https else "",
     )
-    return ASGIMiddleware(app)
+    asgi_as_wsgi = ASGIMiddleware(app)
+
+    def application(environ: dict[str, Any], start_response: Callable[..., Any]) -> Any:
+        # Web servers report HTTPS in different ways; make wsgi.url_scheme reliable.
+        if (environ.get("HTTPS", "").lower() in ("on", "1", "yes")
+                or environ.get("REQUEST_SCHEME", "").lower() == "https"):
+            environ["wsgi.url_scheme"] = "https"
+        return asgi_as_wsgi(environ, start_response)
+
+    return application
 
 
 # --------------------------------------------------------------------------------------

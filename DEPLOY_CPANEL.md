@@ -156,6 +156,7 @@ This creates a **new token**, so update the header in your claude.ai connector.
 | `ERROR: No Python 3.10 or newer offered` | Ask Namecheap support to enable Python 3.10+ in Setup Python App. |
 | `ERROR: pip install failed` | Run the command again. If it keeps failing, send the error. |
 | `/health` shows `503 server_misconfigured` | A setting in `.env` is wrong. The reason is in `~/mcp-server/stderr.log`. |
+| `403` with `"https_required"` | The URL starts with `http://`. Use `https://`. If the token was ever sent over `http://`, make a new one: delete `.env` and run the setup again (see "Starting over"). If the URL already starts with `https://`, send me the error. |
 | `403 Forbidden` page when Claude runs a query | Namecheap's firewall (ModSecurity) blocks SQL in requests. Ask support to disable ModSecurity for your subdomain. |
 | claude.ai says it can't connect, or the log shows `401` | Check the URL ends in `/mcp` and the API key is exactly the token, sent as "Authorization: Bearer". If it is correct, ask support to pass the `Authorization` header to Python apps. |
 | The first answer is slow | Normal: cPanel starts the app on demand after a quiet period. |
@@ -214,7 +215,10 @@ Do these in cPanel instead of Step 3, then continue with Step 4.
 ## Security summary
 
 - Claude can only run single `SELECT` queries. Anything else is rejected before it reaches
-  the database.
+  the database. Functions that could slow down or block the live website (`SLEEP`,
+  `BENCHMARK`, `GET_LOCK`, `FOR SHARE`) are blocked too.
+- Each query stops after 30 seconds and returns at most 500 rows.
 - The database user can only **read** (SELECT, SHOW VIEW), on one database only.
-- Every request needs the secret token, and traffic is HTTPS only.
+- Every request needs the secret token. Plain `http://` is refused, so the token only
+  travels over HTTPS.
 - `.env` is outside `public_html` with permissions 600, so it can't be opened from the web.

@@ -82,6 +82,16 @@ check_health() {
        echo "  Wait a minute and open https://$host/health in your browser."
        echo "  If it still fails, send the last lines of $APP_DIR/stderr.log" ;;
   esac
+
+  # Over https a request without a token must get 401 (the login check), not 403
+  # "https_required" (that would mean the server can't see the connection is HTTPS).
+  body=$(curl -sk -m 30 -X POST "https://$host/mcp" || true)
+  case "$body" in
+    *https_required*)
+      echo "  WARNING: the server does not recognise HTTPS on this hosting, so claude.ai"
+      echo "  would be refused. Send this message to get it fixed." ;;
+    *unauthorized*) ok "login check active over HTTPS (plain http:// is refused)" ;;
+  esac
 }
 
 # ---------------------------------------------------------------- update mode

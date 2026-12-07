@@ -362,6 +362,27 @@ def test_write_rejected_through_tool_and_db_unchanged(settings: Settings,
     assert raw_rows(sample_db, "SELECT COUNT(*), SUM(total_amount) FROM orders") == before
 
 
+@pytest.mark.parametrize("sql", [
+    "SELECT SLEEP(30)",
+    "SELECT name, sleep(5) FROM customers",
+    "SELECT BENCHMARK(1000000000, MD5('x'))",
+    "SELECT GET_LOCK('x', 10)",
+    "SELECT RELEASE_LOCK('x')",
+    "SELECT RELEASE_ALL_LOCKS()",
+    "SELECT * FROM orders FOR SHARE",
+    "SELECT * FROM orders LOCK IN SHARE MODE",
+])
+def test_disruptive_reads_are_rejected(sql: str) -> None:
+    """Read-only, but they could slow down or block the live website's database."""
+    with pytest.raises(UnsafeQueryError, match="is not allowed"):
+        prepare_query(sql, "mysql")
+
+
+def test_disruptive_words_fine_in_strings_and_names() -> None:
+    prepare_query("SELECT 'sleep' AS w, market_share, sleep_hours FROM t", "mysql")
+    prepare_query("SELECT `share` FROM t", "mysql")
+
+
 def test_mysql_specific_tricks_are_rejected() -> None:
     tricks = [
         "SELECT 1 /*! ; DROP TABLE orders */",  # executable comment
