@@ -137,82 +137,19 @@ claude.ai needs a public **HTTPS** address that reaches this server.
    `http://localhost:8000`.
 4. In claude.ai → Settings → Connectors → **Add custom connector**:
    - URL: `https://your-address/mcp`
-   - Sign-in: **No sign-in**
-   - Request header: `authorization` = `Bearer <your token>`
+   - Sign-in method: **API key**
+   - API key: your token (without the word `Bearer`)
+   - Send as: **Authorization: Bearer**
 
 `GET /health` answers `{"status":"ok"}` without a token, for uptime checks.
 
 ### Option C: Host it on Namecheap cPanel (for claude.ai)
 
 The server runs on your hosting, next to your MySQL databases. No tunnel is needed, and
-cPanel gives it HTTPS. You need **"Setup Python App"** in cPanel (Software section) with
-**Python 3.10 or newer**.
+cPanel gives it HTTPS. In short: run `release.bat`, upload with WinSCP, then run
+`bash ~/mcp-server/cpanel_setup.sh` in cPanel → Terminal.
 
-**Easy way (3 steps):**
-
-1. Double-click `release.bat`. It runs the tests and makes `release\mcp-server`.
-2. Upload everything inside `release\mcp-server` with WinSCP to `/home/USER/mcp-server`.
-3. cPanel → **Terminal**, run:
-
-   ```bash
-   bash ~/mcp-server/cpanel_setup.sh
-   ```
-
-   It asks for a subdomain name and which database to use, then creates the subdomain +
-   HTTPS, a read-only MySQL user, the Python app, installs packages, writes `.env` and
-   prints the URL and token for claude.ai (add it as in Option B, step 4).
-
-To update later: run `release.bat`, upload again, and run the same command. It only
-reinstalls packages and restarts.
-
-**Manual way** (if the script fails):
-
-1. **Read-only MySQL user.** cPanel → MySQL Databases → create a user (e.g. `reader`), then
-   "Add User To Database" and tick **only SELECT** (and SHOW VIEW). Never use your main
-   cPanel database user here.
-2. **Subdomain + HTTPS.** cPanel → Domains → create `mcp.yourdomain.com`. Then cPanel →
-   SSL/TLS Status → **Run AutoSSL**.
-3. **Upload** with File Manager to a new folder **outside `public_html`**, e.g.
-   `/home/USER/mcp-server`: `server.py`, `passenger_wsgi.py`, `requirements.txt`, and
-   `business_notes.md` if you have one.
-4. **Create the app.** cPanel → Setup Python App → Create Application:
-
-   | Field | Value |
-   |---|---|
-   | Python version | the newest offered (at least 3.10) |
-   | Application root | `mcp-server` |
-   | Application URL | `mcp.yourdomain.com` (path empty) |
-   | Application startup file | `passenger_wsgi.py` |
-   | Application Entry point | `application` |
-   | Passenger log file | `/home/USER/mcp-server/passenger.log` |
-
-5. **Install packages.** On the app's page, under "Configuration files", add
-   `requirements.txt` and click **Run Pip Install**.
-6. **Make `.env`** in the `mcp-server` folder (File Manager → New File), permissions `600`:
-
-   ```env
-   DATABASE_URL=mysql+pymysql://USER_reader:PASSWORD@localhost:3306/USER_dbname
-   MCP_AUTH_TOKEN=paste-a-token-from-python-generate_token.py
-   SERVER_NAME=company-data
-   ```
-
-   For several databases use `DB_<NAME>_URL` lines instead (see Step 3). If the password
-   has symbols, write `@` as `%40`, `#` as `%23`, `:` as `%3A`.
-7. **Restart** the app (button on its page). Open `https://mcp.yourdomain.com/health` in a
-   browser: it should show `{"status": "ok"}`.
-8. **Add the connector** in claude.ai exactly as in Option B, step 4, with the URL
-   `https://mcp.yourdomain.com/mcp`.
-
-After changing `.env` or a file, click **Restart** again. The first request after a quiet
-period takes a few seconds (cPanel starts the app on demand). Messages and errors are in
-`passenger.log`; every query is in `queries.log`.
-
-| Problem on cPanel | Fix |
-|---|---|
-| `503` `"server_misconfigured"` | A setting in `.env` is missing or wrong. The reason is in `passenger.log`. |
-| `403 Forbidden` page when running queries | The host's firewall (ModSecurity) blocks requests containing SQL. Ask Namecheap support to disable ModSecurity for the subdomain. |
-| Always `401`, log says `missing Authorization header` | Ask support to pass the `Authorization` header to Python apps. |
-| App won't start / "Incomplete response" | Check `passenger.log`. Usually Run Pip Install again, or the Python version is below 3.10. |
+Full step-by-step guide: **[DEPLOY_CPANEL.md](DEPLOY_CPANEL.md)**.
 
 ---
 
@@ -241,7 +178,7 @@ period takes a few seconds (cPanel starts the app on demand). Messages and error
 | `Query rejected` | Only single `SELECT` queries are allowed. That's the protection working. |
 | Query stopped after the time limit | Ask a narrower question, or raise `QUERY_TIMEOUT_SECONDS`. |
 | Server doesn't appear in Claude Desktop | Check the JSON (`\\` in paths), fully restart Claude Desktop, and look in `%APPDATA%\Claude\logs\`. |
-| claude.ai can't connect | The URL must be `https://.../mcp`, and the header `Bearer <token>`. |
+| claude.ai can't connect | The URL must be `https://.../mcp`, and the API key your token, sent as "Authorization: Bearer". |
 
 Every query Claude ran is in `queries.log`.
 

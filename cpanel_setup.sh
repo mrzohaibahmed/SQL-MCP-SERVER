@@ -177,9 +177,10 @@ check_health "$HOST"
 
 # ---------------------------------------------------------------- done
 say "All done. Add the connector in claude.ai -> Settings -> Connectors -> Add custom connector:"
-echo "  URL:      https://$HOST/mcp"
-echo "  Sign-in:  No sign-in"
-echo "  Header:   authorization = Bearer $TOKEN"
+echo "  Server URL:      https://$HOST/mcp"
+echo "  Sign-in method:  API key"
+echo "  API key:         $TOKEN"
+echo "  Send as:         Authorization: Bearer"
 echo
 echo "Keep the token secret: anyone who has it can read $DB."
 echo "It is also saved in $APP_DIR/.env"
