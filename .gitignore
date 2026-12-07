@@ -1,0 +1,26 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+queries.log
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Sample database (rebuild with: python create_sample_db.py)
+sample_sales.db
+*.db-journal
+
+# Integration test credentials (local throwaway users)
+tests/integration.env
+
+# Cloudflare tunnel test setup (downloaded binaries, runtime logs and state)
+tools/
+logs/

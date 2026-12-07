@@ -1,0 +1,11 @@
+mcp>=2.3,<3
+SQLAlchemy>=2.0,<3
+PyMySQL>=1.1
+pyodbc>=5.1
+oracledb>=2.0
+python-dotenv>=1.0
+uvicorn>=0.30
+a2wsgi>=1.10    # cPanel / Passenger (passenger_wsgi.py)
+
+# tests
+pytest>=8
