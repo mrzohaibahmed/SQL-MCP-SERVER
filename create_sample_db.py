@@ -156,6 +156,7 @@ def _random_datetime(rng: random.Random, year: int, month: int) -> datetime:
 def build(db_path: Path = DB_PATH) -> Path:
     """Create (or recreate) the sample database at db_path and return the path."""
     rng = random.Random(SEED)
+    Path(db_path).unlink(missing_ok=True)  # start fresh, so it can be run again
     conn = sqlite3.connect(db_path)
     try:
         conn.executescript(SCHEMA)

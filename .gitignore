@@ -17,10 +17,5 @@ venv/
 # Sample database (rebuild with: python create_sample_db.py)
 sample_sales.db
 *.db-journal
-
-# Integration test credentials (local throwaway users)
-tests/integration.env
-
-# Cloudflare tunnel test setup (downloaded binaries, runtime logs and state)
-tools/
-logs/
+passenger.log
+release/

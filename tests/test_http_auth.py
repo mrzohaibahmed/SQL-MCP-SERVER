@@ -335,7 +335,7 @@ def test_check_auth_token() -> None:
 
 def test_host_port_and_token_from_env() -> None:
     settings = Settings.from_env({"DATABASE_URL": "sqlite:///x.db"})
-    assert settings.host == "0.0.0.0" and settings.port == 8000
+    assert settings.host == "127.0.0.1" and settings.port == 8000
     assert settings.auth_token is None
     settings = Settings.from_env({"DATABASE_URL": "sqlite:///x.db", "HOST": "127.0.0.1",
                                   "PORT": "10000", "MCP_AUTH_TOKEN": f"  {TOKEN}  "})

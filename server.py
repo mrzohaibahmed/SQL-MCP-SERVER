@@ -18,8 +18,7 @@ layers:
 Configuration comes from environment variables or a .env file next to this script.
 One database: DATABASE_URL. Several databases behind one server: DB_<NAME>_URL per
 database (multi-database mode; every tool then takes a `database` argument).
-Run `python server.py` (stdio) or `python server.py --http`. On cPanel / Phusion Passenger
-hosting, passenger_wsgi.py serves the same HTTP app through create_wsgi_app().
+Run `python server.py` (stdio) or `python server.py --http`.
 """
 
 from __future__ import annotations
@@ -37,13 +36,13 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any
 
 import sqlalchemy as sa
 from dotenv import load_dotenv
@@ -86,7 +85,7 @@ class Settings:
     query_timeout_seconds: int = 30
     allowed_tables: tuple[str, ...] = ()
     server_name: str = "sql-database"
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8000
     # Bearer token required in --http mode (MCP_AUTH_TOKEN). repr=False: never printed.
     auth_token: str | None = field(default=None, repr=False)
@@ -189,7 +188,7 @@ class Settings:
             query_timeout_seconds=_int("QUERY_TIMEOUT_SECONDS", 30),
             allowed_tables=allowed,
             server_name=env.get("SERVER_NAME", "").strip() or "sql-database",
-            host=env.get("HOST", "").strip() or "0.0.0.0",
+            host=env.get("HOST", "").strip() or "127.0.0.1",
             port=_int("PORT", 8000),
             auth_token=env.get("MCP_AUTH_TOKEN", "").strip() or None,
             business_notes_path=_path("BUSINESS_NOTES_PATH", BASE_DIR / "business_notes.md"),
@@ -959,14 +958,14 @@ def _driver_hint(message: str) -> str:
     if "odbc driver" in lowered and ("can't open lib" in lowered or "not found" in lowered
                                      or "data source name" in lowered):
         return (" Hint: 'ODBC Driver 18 for SQL Server' is not installed (or the driver "
-                "name in DATABASE_URL is wrong). See README > Installing ODBC Driver 18.")
+                "name in DATABASE_URL is wrong). See README, step 1.")
     if "dpi-1047" in lowered:
         return (" Hint: Oracle Instant Client was not found: install it (64-bit) and set "
                 "ORACLE_CLIENT_LIB_DIR to its folder, or turn off ORACLE_THICK_MODE for "
-                "Oracle 12.1+. See README.")
+                "Oracle 12.1+. See README, step 1.")
     if "dpy-3010" in lowered or "dpy-3015" in lowered:
         return (" Hint: this Oracle version needs thick mode: install Oracle Instant Client "
-                "and set ORACLE_THICK_MODE=1 (and ORACLE_CLIENT_LIB_DIR). See README.")
+                "and set ORACLE_THICK_MODE=1 (and ORACLE_CLIENT_LIB_DIR). See README, step 1.")
     if "ora-01435" in lowered:
         return " Hint: the schema in ORACLE_SCHEMA does not exist (check its spelling)."
     if "ora-12514" in lowered or "ora-12505" in lowered or "dpy-6001" in lowered:
@@ -1849,7 +1848,7 @@ def create_multi_server(settings: Settings, multi: MultiService) -> MCPServer:
 
 @dataclass(frozen=True)
 class ServerSetup:
-    """What main() and create_wsgi_app() need: the server plus the shared settings."""
+    """What main() needs: the server plus the shared settings."""
 
     server: MCPServer
     settings: Settings  # shared settings (token, host, port, limits)

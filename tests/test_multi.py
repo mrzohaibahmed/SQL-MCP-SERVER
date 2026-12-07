@@ -213,7 +213,6 @@ def test_multi_service_without_name_uses_the_only_database(dbs: dict[str, Path])
 def test_http_app_builds_in_multi_mode(dbs: dict[str, Path]) -> None:
     setup = create_server_from_env(env_for(dbs, MCP_AUTH_TOKEN="t" * 40))
     build_http_app(setup.server, setup.settings)
-    build_http_app(setup.server, setup.settings, stateless=True)
 
 
 def test_stdio_server_in_multi_mode(dbs: dict[str, Path], tmp_path: Path) -> None:
