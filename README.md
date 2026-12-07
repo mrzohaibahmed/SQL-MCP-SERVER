@@ -148,6 +148,25 @@ The server runs on your hosting, next to your MySQL databases. No tunnel is need
 cPanel gives it HTTPS. You need **"Setup Python App"** in cPanel (Software section) with
 **Python 3.10 or newer**.
 
+**Easy way (3 steps):**
+
+1. Double-click `release.bat`. It runs the tests and makes `release\mcp-server`.
+2. Upload everything inside `release\mcp-server` with WinSCP to `/home/USER/mcp-server`.
+3. cPanel → **Terminal**, run:
+
+   ```bash
+   bash ~/mcp-server/cpanel_setup.sh
+   ```
+
+   It asks for a subdomain name and which database to use, then creates the subdomain +
+   HTTPS, a read-only MySQL user, the Python app, installs packages, writes `.env` and
+   prints the URL and token for claude.ai (add it as in Option B, step 4).
+
+To update later: run `release.bat`, upload again, and run the same command. It only
+reinstalls packages and restarts.
+
+**Manual way** (if the script fails):
+
 1. **Read-only MySQL user.** cPanel → MySQL Databases → create a user (e.g. `reader`), then
    "Add User To Database" and tick **only SELECT** (and SHOW VIEW). Never use your main
    cPanel database user here.

@@ -41,7 +41,8 @@ Claude doesn't have to guess. Replace the examples below with your own rules.
 
 ## Reporting conventions
 
-- Show money with two decimals and the currency (USD).
+- Show money in Pakistani Rupees (PKR) with two decimals, e.g. `PKR 1,250,000.00`.
+  All amounts in the database are already in PKR: don't convert them.
 - When a question is ambiguous (e.g. "best customers"), state the definition
   you used.
 - Don't show customer email addresses unless asked.
